@@ -28,6 +28,8 @@
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QSocketNotifier>
+#include <QTimer>
+#include <QDateTime>
 #include <QByteArray>
 
 #include <cassert>
@@ -96,6 +98,25 @@ V4L2Grabber::V4L2Grabber(const QString& device, const QString& configurationPath
 	, _streamNotifier(nullptr)
 
 {
+	// When the source changes video mode (e.g. the PC powering on behind the HDMI splitter) the capture card may
+	// produce a few broken frames and then keep streaming an empty picture. The stream never stops, so the normal
+	// auto-resume does not fire. Restart the capture once the frame errors have settled.
+	_glitchRestartTimer = new QTimer(this);
+	_glitchRestartTimer->setSingleShot(true);
+	_glitchRestartTimer->setInterval(5000);
+	connect(_glitchRestartTimer, &QTimer::timeout, this, [this]() {
+		if (_glitchRestarts >= 3)
+		{
+			Error(_log, "Video format glitch persists after {:d} restarts, giving up until a valid frame arrives", _glitchRestarts);
+			return;
+		}
+		_glitchRestarts++;
+		_goodFramesSinceRestart = 0;
+		_glitchIgnoreUntil = QDateTime::currentMSecsSinceEpoch() + 4000;
+		Warning(_log, "Restarting the video capture after a video format glitch (restart {:d})", _glitchRestarts);
+		revive();
+	});
+
 	// Refresh devices
 	getV4L2devices();
 
@@ -616,6 +637,8 @@ void V4L2Grabber::enumerateV4L2devices(bool silent)
 
 bool V4L2Grabber::start()
 {
+	_glitchIgnoreUntil = QDateTime::currentMSecsSinceEpoch() + 4000;
+
 	try
 	{
 		resetCounter(InternalClock::now());
@@ -1195,9 +1218,13 @@ bool V4L2Grabber::process_image(v4l2_buffer* buf, const void* frameImageBuffer, 
 	if (size < _frameByteSize && _actualVideoFormat != PixelFormat::MJPEG)
 	{
 		Error(_log, "Frame too small: {:d} != {:d}", size, _frameByteSize);
+		scheduleGlitchRestart();
 	}
 	else
 	{
+		if (_glitchRestarts > 0 && ++_goodFramesSinceRestart > 300)
+			_glitchRestarts = 0;
+
 		if (_V4L2WorkerManager.isActive())
 		{
 			// stats
@@ -1370,3 +1397,13 @@ void V4L2Grabber::throw_errno_exception(const QString& error)
 }
 
 
+
+void V4L2Grabber::scheduleGlitchRestart()
+{
+	// ignore the short frames that can occur right after the capture (re)starts
+	if (QDateTime::currentMSecsSinceEpoch() < _glitchIgnoreUntil)
+		return;
+
+	// (re)arm the timer on the grabber's thread: the restart happens 5s after the last broken frame
+	QMetaObject::invokeMethod(this, [this]() { _glitchRestartTimer->start(); }, Qt::QueuedConnection);
+}

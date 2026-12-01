@@ -6,6 +6,7 @@
 
 #include <utils/PixelFormat.h>
 #include <base/Grabber.h>
+#include <QTimer>
 #include <grabber/GrabberWorker.h>
 #include <utils/Components.h>
 
@@ -46,6 +47,13 @@ private slots:
 	int read_frame();
 
 private:
+	// restart the capture after a video format glitch (e.g. source changing mode at power-on)
+	void scheduleGlitchRestart();
+	QTimer*		_glitchRestartTimer = nullptr;
+	qint64		_glitchIgnoreUntil = 0;
+	int			_glitchRestarts = 0;
+	int			_goodFramesSinceRestart = 0;
+
 	QString GetSharedLut();
 
 	void enumerateV4L2devices(bool silent);

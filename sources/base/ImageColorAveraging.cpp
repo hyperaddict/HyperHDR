@@ -30,6 +30,9 @@
 #include <infinite-color-engine/InfiniteProcessing.h>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdlib>
 #include <ranges>
 #include <iterator>
 
@@ -154,6 +157,8 @@ ImageColorAveraging::ImageColorAveraging(
 	}
 	Info(_log, "Total index number is: {:d} (memory: {:d}). User sparse processing is: {:s}, image size: {:d} x {:d}, area number: {:d}",
 		totalCount, totalCapasity, (sparseProcessing) ? "enabled" : "disabled", width, height, leds.size());
+
+	_lastLedBins.assign(_colorsMap.size(), -1);
 }
 
 unsigned ImageColorAveraging::width() const
@@ -183,10 +188,12 @@ void ImageColorAveraging::process(std::vector<float3>& ledColors, const Image<Co
 	switch (_mappingType)
 	{
 		case 1: getUnicolorForLeds(ledColors, image); break;
+		case 2: ledColors.resize(_colorsMap.size(), calcUnicolorDominant(image)); break;
+		case 3: getMulticolorDominantForLeds(ledColors, image); break;
 		default: getMulticolorForLeds(ledColors, image);
 	}
 
-	if (!_colorGroups.empty() && _mappingType != 1)
+	if (!_colorGroups.empty() && !isUnicolorMode())
 	{
 		for (auto& group : _colorGroups)
 		{
@@ -257,3 +264,229 @@ float3 ImageColorAveraging::calcUnicolorForLeds(const Image<ColorRgb>& image) co
 	return averageLinear;
 }
 
+
+/*
+*  Dominant color modes
+*
+*  Instead of averaging every pixel (which pulls mixed scenes toward grey/white),
+*  pixels are sorted into a coarse RGB histogram and the most common color cluster
+*  wins. The output is the linear average of the pixels in the winning cluster and
+*  its direct neighbours, so it stays smooth while keeping the scene's real hue.
+*
+*  - Near-black pixels are ignored so letterbox bars and dark borders do not win.
+*    If almost everything is dark, the regular mean is returned (dark scene stays dark).
+*  - Hysteresis: the previous winner is kept unless a new cluster is clearly bigger,
+*    which stops flicker when two colors cover similar areas.
+*/
+
+namespace
+{
+	constexpr int DOMINANT_DARK_THRESHOLD = 20;			// max(r,g,b) below this is treated as black
+	constexpr float DOMINANT_HYSTERESIS = 1.15f;		// new winner must be 15% larger to take over
+
+	// unicolor: 4 bits per channel -> 16x16x16 = 4096 bins
+	constexpr int UNI_BITS = 4;
+	constexpr int UNI_SIDE = 1 << UNI_BITS;
+	constexpr int UNI_BINS = UNI_SIDE * UNI_SIDE * UNI_SIDE;
+
+	// multicolor (per LED area): 3 bits per channel -> 8x8x8 = 512 bins
+	constexpr int LED_BITS = 3;
+	constexpr int LED_SIDE = 1 << LED_BITS;
+	constexpr int LED_BINS = LED_SIDE * LED_SIDE * LED_SIDE;
+
+	template<int BITS>
+	inline int binOf(uint8_t r, uint8_t g, uint8_t b)
+	{
+		constexpr int shift = 8 - BITS;
+		return ((r >> shift) << (2 * BITS)) | ((g >> shift) << BITS) | (b >> shift);
+	}
+
+	// byte range covered by a bin and its direct neighbours, per channel
+	struct ClusterRange
+	{
+		uint8_t lo[3];
+		uint8_t hi[3];
+
+		template<int BITS>
+		static ClusterRange make(int bin)
+		{
+			constexpr int mask = (1 << BITS) - 1;
+			constexpr int shift = 8 - BITS;
+			const int idx[3] = { (bin >> (2 * BITS)) & mask, (bin >> BITS) & mask, bin & mask };
+			ClusterRange c{};
+			for (int i = 0; i < 3; i++)
+			{
+				c.lo[i] = static_cast<uint8_t>(std::max(idx[i] - 1, 0) << shift);
+				c.hi[i] = static_cast<uint8_t>(((std::min(idx[i] + 1, mask) + 1) << shift) - 1);
+			}
+			return c;
+		}
+
+		inline bool contains(uint8_t r, uint8_t g, uint8_t b) const
+		{
+			return r >= lo[0] && r <= hi[0] && g >= lo[1] && g <= hi[1] && b >= lo[2] && b <= hi[2];
+		}
+	};
+
+	inline bool isDark(uint8_t r, uint8_t g, uint8_t b)
+	{
+		return std::max({ r, g, b }) < DOMINANT_DARK_THRESHOLD;
+	}
+}
+
+bool ImageColorAveraging::isUnicolorMode() const
+{
+	return _mappingType == 1 || _mappingType == 2;
+}
+
+float3 ImageColorAveraging::calcUnicolorDominant(const Image<ColorRgb>& image) const
+{
+	const uint8_t* imgData = image.rawMem();
+	const uint32_t rowSize = image.width() * static_cast<uint32_t>(sizeof(ColorRgb));
+	// a dominant color does not need every pixel: sample a grid of about 64k pixels whatever the resolution
+	const uint32_t increment = std::max<uint32_t>((_sparseProcessing) ? 2 : 1,
+		static_cast<uint32_t>(std::sqrt(static_cast<double>(image.width()) * image.height() / 65536.0)));
+	const uint32_t step = increment * static_cast<uint32_t>(sizeof(ColorRgb));
+
+	_uniHistogram.assign(UNI_BINS, 0);
+
+	// pass 1: histogram of non-dark pixels
+	uint64_t total = 0, valid = 0;
+	for (uint32_t y = 0; y < image.height(); y += increment)
+	{
+		for (uint32_t o = y * rowSize; o < y * rowSize + rowSize; o += step)
+		{
+			total++;
+			const uint8_t r = imgData[o], g = imgData[o + 1], b = imgData[o + 2];
+			if (isDark(r, g, b))
+				continue;
+			_uniHistogram[binOf<UNI_BITS>(r, g, b)]++;
+			valid++;
+		}
+	}
+
+	// almost everything is black: keep the scene dark using the regular mean
+	if (total == 0 || valid * 50 < total)
+	{
+		_lastUniBin = -1;
+		return calcUnicolorForLeds(image);
+	}
+
+	// score each bin with its 3x3x3 neighbourhood so colors split across a bin edge are not penalized
+	auto score = [&](int bin) -> uint64_t
+	{
+		const int r = bin >> (2 * UNI_BITS), g = (bin >> UNI_BITS) & (UNI_SIDE - 1), b = bin & (UNI_SIDE - 1);
+		uint64_t s = 0;
+		for (int dr = -1; dr <= 1; dr++)
+			for (int dg = -1; dg <= 1; dg++)
+				for (int db = -1; db <= 1; db++)
+				{
+					const int nr = r + dr, ng = g + dg, nb = b + db;
+					if (nr < 0 || ng < 0 || nb < 0 || nr >= UNI_SIDE || ng >= UNI_SIDE || nb >= UNI_SIDE)
+						continue;
+					s += _uniHistogram[(nr << (2 * UNI_BITS)) | (ng << UNI_BITS) | nb];
+				}
+		return s;
+	};
+
+	int best = -1;
+	uint64_t bestScore = 0;
+	for (int bin = 0; bin < UNI_BINS; bin++)
+	{
+		if (_uniHistogram[bin] == 0)
+			continue;
+		const uint64_t s = score(bin);
+		if (s > bestScore)
+		{
+			bestScore = s;
+			best = bin;
+		}
+	}
+
+	if (_lastUniBin >= 0 && _lastUniBin != best && static_cast<float>(score(_lastUniBin)) * DOMINANT_HYSTERESIS >= static_cast<float>(bestScore))
+		best = _lastUniBin;
+	_lastUniBin = best;
+
+	// pass 2: linear average of pixels in the winning cluster (winning bin +/- one bin per channel)
+	const ClusterRange range = ClusterRange::make<UNI_BITS>(best);
+	linalg::vec<uint_fast64_t, 3> sumLinear(0, 0, 0);
+	uint64_t count = 0;
+	for (uint32_t y = 0; y < image.height(); y += increment)
+	{
+		for (uint32_t o = y * rowSize; o < y * rowSize + rowSize; o += step)
+		{
+			const uint8_t r = imgData[o], g = imgData[o + 1], b = imgData[o + 2];
+			if (!range.contains(r, g, b) || isDark(r, g, b))
+				continue;
+			sumLinear += InfiniteProcessing::srgbNonlinearToLinear(byte3(r, g, b));
+			count++;
+		}
+	}
+
+	if (count == 0)
+		return calcUnicolorForLeds(image);
+
+	return (static_cast<float3>(sumLinear) / static_cast<float>(count)) / 65535.0f;
+}
+
+void ImageColorAveraging::getMulticolorDominantForLeds(std::vector<float3>& ledColors, const Image<ColorRgb>& image) const
+{
+	for (size_t i = 0; i < _colorsMap.size(); i++)
+	{
+		ledColors.push_back(calcMulticolorDominant(image, _colorsMap[i], i));
+	}
+}
+
+float3 ImageColorAveraging::calcMulticolorDominant(const Image<ColorRgb>& image, const std::vector<uint32_t>& colors, size_t ledIndex) const
+{
+	if (colors.empty())
+	{
+		return float3{ 0, 0, 0 };
+	}
+
+	const uint8_t* imgData = image.rawMem();
+	std::array<uint32_t, LED_BINS> hist{};
+
+	// pass 1: histogram of non-dark pixels in this LED's area
+	size_t valid = 0;
+	for (const uint32_t o : colors)
+	{
+		const uint8_t r = imgData[o], g = imgData[o + 1], b = imgData[o + 2];
+		if (isDark(r, g, b))
+			continue;
+		hist[binOf<LED_BITS>(r, g, b)]++;
+		valid++;
+	}
+
+	int& last = _lastLedBins[ledIndex];
+
+	// area is mostly black: regular mean keeps it dark
+	if (valid * 4 < colors.size())
+	{
+		last = -1;
+		return calcMulticolorForLeds(image, colors);
+	}
+
+	int best = static_cast<int>(std::distance(hist.begin(), std::max_element(hist.begin(), hist.end())));
+	if (last >= 0 && last != best && static_cast<float>(hist[last]) * DOMINANT_HYSTERESIS >= static_cast<float>(hist[best]))
+		best = last;
+	last = best;
+
+	// pass 2: linear average of pixels in the winning cluster (winning bin +/- one bin per channel)
+	const ClusterRange range = ClusterRange::make<LED_BITS>(best);
+	linalg::vec<uint_fast64_t, 3> sumLinear(0, 0, 0);
+	uint32_t count = 0;
+	for (const uint32_t o : colors)
+	{
+		const uint8_t r = imgData[o], g = imgData[o + 1], b = imgData[o + 2];
+		if (!range.contains(r, g, b) || isDark(r, g, b))
+			continue;
+		sumLinear += InfiniteProcessing::srgbNonlinearToLinear(byte3(r, g, b));
+		count++;
+	}
+
+	if (count == 0)
+		return calcMulticolorForLeds(image, colors);
+
+	return (static_cast<float3>(sumLinear) / static_cast<float>(count)) / 65535.0f;
+}

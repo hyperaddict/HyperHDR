@@ -55,5 +55,15 @@ namespace hyperhdr
 
 		linalg::aliases::float3 calcMulticolorForLeds(const Image<ColorRgb>& image, const std::vector<uint32_t>& colors) const;
 		linalg::aliases::float3 calcUnicolorForLeds(const Image<ColorRgb>& image) const;
+
+		// dominant color modes
+		void getMulticolorDominantForLeds(std::vector<linalg::aliases::float3>& ledColors, const Image<ColorRgb>& image) const;
+		linalg::aliases::float3 calcUnicolorDominant(const Image<ColorRgb>& image) const;
+		linalg::aliases::float3 calcMulticolorDominant(const Image<ColorRgb>& image, const std::vector<uint32_t>& colors, size_t ledIndex) const;
+		bool isUnicolorMode() const;
+
+		mutable std::vector<uint32_t> _uniHistogram;
+		mutable int _lastUniBin = -1;
+		mutable std::vector<int> _lastLedBins;
 	};
 }

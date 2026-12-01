@@ -64,6 +64,8 @@ int ImageToLedManager::mappingTypeToInt(const QString& mappingType)
 		return 2;
 	if (mappingType == "multicolor_dominant")
 		return 3;
+	if (mappingType == "unicolor_scene")
+		return 4;
 
 	return 0;
 }
@@ -77,6 +79,8 @@ QString ImageToLedManager::mappingTypeToStr(int mappingType)
 		return "unicolor_dominant";
 	if (mappingType == 3)
 		return "multicolor_dominant";
+	if (mappingType == 4)
+		return "unicolor_scene";
 
 	return "advanced";
 }

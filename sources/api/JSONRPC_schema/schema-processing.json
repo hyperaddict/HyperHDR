@@ -12,7 +12,7 @@
 		},
 		"mappingType": {
 			"type" : "string",
-			"enum" : ["multicolor_mean", "unicolor_mean", "advanced", "weighted", "unicolor_dominant", "multicolor_dominant"]
+			"enum" : ["multicolor_mean", "unicolor_mean", "advanced", "weighted", "unicolor_dominant", "multicolor_dominant", "unicolor_scene"]
 		}
 	},
 	"additionalProperties": false

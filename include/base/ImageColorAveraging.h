@@ -1,5 +1,7 @@
 #pragma once
 
+#include <chrono>
+
 #ifndef PCH_ENABLED
 	#include <cassert>
 	#include <sstream>
@@ -61,6 +63,15 @@ namespace hyperhdr
 		linalg::aliases::float3 calcUnicolorDominant(const Image<ColorRgb>& image) const;
 		linalg::aliases::float3 calcMulticolorDominant(const Image<ColorRgb>& image, const std::vector<uint32_t>& colors, size_t ledIndex) const;
 		bool isUnicolorMode() const;
+
+		// scene color mode: hold one color until the scene's hue really changes
+		linalg::aliases::float3 calcUnicolorScene(const Image<ColorRgb>& image) const;
+		mutable bool _lastDominantWasDark = false;
+		mutable bool _sceneValid = false;
+		mutable linalg::aliases::float3 _sceneColor{ 0, 0, 0 };
+		mutable bool _candidateValid = false;
+		mutable linalg::aliases::float3 _candidateColor{ 0, 0, 0 };
+		mutable std::chrono::steady_clock::time_point _candidateSince{};
 
 		mutable std::vector<uint32_t> _uniHistogram;
 		mutable int _lastUniBin = -1;

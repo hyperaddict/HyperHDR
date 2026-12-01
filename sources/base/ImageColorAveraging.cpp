@@ -190,6 +190,7 @@ void ImageColorAveraging::process(std::vector<float3>& ledColors, const Image<Co
 		case 1: getUnicolorForLeds(ledColors, image); break;
 		case 2: ledColors.resize(_colorsMap.size(), calcUnicolorDominant(image)); break;
 		case 3: getMulticolorDominantForLeds(ledColors, image); break;
+		case 4: ledColors.resize(_colorsMap.size(), calcUnicolorScene(image)); break;
 		default: getMulticolorForLeds(ledColors, image);
 	}
 
@@ -336,7 +337,7 @@ namespace
 
 bool ImageColorAveraging::isUnicolorMode() const
 {
-	return _mappingType == 1 || _mappingType == 2;
+	return _mappingType == 1 || _mappingType == 2 || _mappingType == 4;
 }
 
 float3 ImageColorAveraging::calcUnicolorDominant(const Image<ColorRgb>& image) const
@@ -369,8 +370,10 @@ float3 ImageColorAveraging::calcUnicolorDominant(const Image<ColorRgb>& image) c
 	if (total == 0 || valid * 50 < total)
 	{
 		_lastUniBin = -1;
+		_lastDominantWasDark = true;
 		return calcUnicolorForLeds(image);
 	}
+	_lastDominantWasDark = false;
 
 	// score each bin with its 3x3x3 neighbourhood so colors split across a bin edge are not penalized
 	auto score = [&](int bin) -> uint64_t
@@ -489,4 +492,92 @@ float3 ImageColorAveraging::calcMulticolorDominant(const Image<ColorRgb>& image,
 		return calcMulticolorForLeds(image, colors);
 
 	return (static_cast<float3>(sumLinear) / static_cast<float>(count)) / 65535.0f;
+}
+
+/*
+*  Scene color mode (unicolor)
+*
+*  Picks the scene's dominant color and holds it. Brightness changes and shades of the
+*  same color are ignored; the held color only changes when the dominant hue moves to a
+*  different color family (or between colorful and neutral white/grey) and stays there
+*  for SCENE_SWITCH_DELAY. Dark frames never change the held color.
+*/
+
+namespace
+{
+	constexpr float SCENE_HUE_THRESHOLD = 30.0f;				// degrees of hue difference that count as a new color
+	constexpr float SCENE_NEUTRAL_SATURATION = 0.20f;		// below this saturation a color is treated as white/grey
+	constexpr auto  SCENE_SWITCH_DELAY = std::chrono::milliseconds(1500); // new color must last this long
+
+	struct HueSat { float hue; float sat; };
+
+	HueSat hueSat(const float3& c)
+	{
+		const float mx = std::max({ c.x, c.y, c.z });
+		const float mn = std::min({ c.x, c.y, c.z });
+		const float d = mx - mn;
+		HueSat r{ 0.0f, (mx > 0.0f) ? d / mx : 0.0f };
+		if (d <= 0.0f)
+			return r;
+		if (mx == c.x)      r.hue = 60.0f * std::fmod((c.y - c.z) / d, 6.0f);
+		else if (mx == c.y) r.hue = 60.0f * ((c.z - c.x) / d + 2.0f);
+		else                r.hue = 60.0f * ((c.x - c.y) / d + 4.0f);
+		if (r.hue < 0.0f) r.hue += 360.0f;
+		return r;
+	}
+
+	// same color family: both neutral, or both colorful with a close hue
+	bool sameColorFamily(const float3& a, const float3& b)
+	{
+		const HueSat ha = hueSat(a), hb = hueSat(b);
+		const bool na = ha.sat < SCENE_NEUTRAL_SATURATION, nb = hb.sat < SCENE_NEUTRAL_SATURATION;
+		if (na || nb)
+			return na == nb;
+		float diff = std::fabs(ha.hue - hb.hue);
+		if (diff > 180.0f) diff = 360.0f - diff;
+		return diff <= SCENE_HUE_THRESHOLD;
+	}
+}
+
+float3 ImageColorAveraging::calcUnicolorScene(const Image<ColorRgb>& image) const
+{
+	const float3 current = calcUnicolorDominant(image);
+	const auto now = std::chrono::steady_clock::now();
+
+	// dark frames carry no color information: keep whatever we have
+	if (_lastDominantWasDark)
+	{
+		_candidateValid = false;
+		return _sceneValid ? _sceneColor : current;
+	}
+
+	if (!_sceneValid)
+	{
+		_sceneColor = current;
+		_sceneValid = true;
+		return _sceneColor;
+	}
+
+	if (sameColorFamily(current, _sceneColor))
+	{
+		// same color as the one we hold (any brightness/shade): ignore it
+		_candidateValid = false;
+		return _sceneColor;
+	}
+
+	// a different color: it must stay consistent for SCENE_SWITCH_DELAY before we switch
+	if (!_candidateValid || !sameColorFamily(current, _candidateColor))
+	{
+		_candidateValid = true;
+		_candidateSince = now;
+	}
+	_candidateColor = current;
+
+	if (now - _candidateSince >= SCENE_SWITCH_DELAY)
+	{
+		_sceneColor = current;
+		_candidateValid = false;
+	}
+
+	return _sceneColor;
 }

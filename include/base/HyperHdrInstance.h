@@ -45,6 +45,9 @@ class SoundCapture;
 class GrabberHelper;
 
 
+class QNetworkAccessManager;
+class QTimer;
+
 class HyperHdrInstance : public QObject
 {
 	Q_OBJECT
@@ -128,6 +131,15 @@ private slots:
 	void handlePriorityChangedLedDevice(const quint8& priority);
 
 private:
+	// WLED remote bridge: lets an ESP-NOW remote on the WLED controller pick this instance's LED mapping mode
+	void setupWledModeBridge(const QJsonObject& deviceConfig);
+	void pollWledModeBridge();
+	QNetworkAccessManager* _wledBridgeNam = nullptr;
+	QTimer* _wledBridgeTimer = nullptr;
+	QString _wledBridgeHost;
+	int _wledBridgeLastMarker = -1;
+	bool _wledBridgeBusy = false;
+
 	void updateResult(std::vector<linalg::aliases::float3>&& _ledBuffer);
 
 	const quint8	_instIndex;

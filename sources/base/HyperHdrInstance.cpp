@@ -41,6 +41,12 @@
 #include <base/ImageToLedManager.h>
 #include <utils/GlobalSignals.h>
 #include <led-drivers/LedDeviceWrapper.h>
+#include <QNetworkAccessManager>
+#include <QNetworkRequest>
+#include <QNetworkReply>
+#include <QJsonDocument>
+#include <QTimer>
+#include <QUrl>
 #include <infinite-color-engine/InfiniteSmoothing.h>
 #include <effects/EffectEngine.h>
 #include <base/InstanceConfig.h>
@@ -166,6 +172,7 @@ void HyperHdrInstance::start()
 	_ledDeviceWrapper = std::make_unique<LedDeviceWrapper>(this);
 	connect(this, &HyperHdrInstance::SignalRequestComponent, _ledDeviceWrapper.get(), &LedDeviceWrapper::handleComponentState);
 	_ledDeviceWrapper->createLedDevice(ledDevice, _infinite->getSuggestedInterval(), _infinite->getAntiFlickeringFilterState(), _disableOnStartup);
+	setupWledModeBridge(ledDevice);
 
 	// create the effect engine; needs to be initialized after smoothing!
 	_effectEngine = std::make_unique<EffectEngine>(this);
@@ -238,6 +245,7 @@ void HyperHdrInstance::handleSettingsUpdate(settings::type type, const QJsonDocu
 		// do always reinit until the led devices can handle dynamic changes
 		dev["currentLedCount"] = _hwLedCount; // Inject led count info
 		_ledDeviceWrapper->createLedDevice(dev, _infinite->getSuggestedInterval(), _infinite->getAntiFlickeringFilterState(), false);
+		setupWledModeBridge(dev);
 	}
 	else if (type == settings::type::BGEFFECT || type == settings::type::FGEFFECT)
 	{
@@ -965,4 +973,74 @@ bool HyperHdrInstance::getScanParameters(size_t led, double& hscanBegin, double&
 void HyperHdrInstance::turnGrabbers(bool active, bool includingSystemGrabber, bool includingVideoGrabber)
 {
 	_componentController->turnGrabbers(active, includingSystemGrabber, includingVideoGrabber);
+}
+
+/*
+*  WLED remote bridge
+*
+*  An ESP-NOW remote only talks to the WLED controller, never to HyperHDR. To let a remote
+*  button choose this instance's LED mapping mode, a button (via WLED's remote.json) sets the
+*  WLED nightlight duration to a marker value that HyperHDR polls:
+*      200 = multicolor (advanced)        201 = unicolor mean
+*      202 = unicolor dominant            203 = multicolor dominant
+*      204 = unicolor scene color
+*  The nightlight duration only matters when the nightlight is active, so it is otherwise unused.
+*  The mode is applied only when the marker changes, so changes made in the HyperHDR UI stay.
+*/
+void HyperHdrInstance::setupWledModeBridge(const QJsonObject& deviceConfig)
+{
+	const bool isWled = deviceConfig["type"].toString() == "wled";
+	_wledBridgeHost = isWled ? deviceConfig["host"].toString().trimmed() : QString();
+	_wledBridgeLastMarker = -1;
+
+	if (_wledBridgeHost.isEmpty())
+	{
+		if (_wledBridgeTimer != nullptr)
+			_wledBridgeTimer->stop();
+		return;
+	}
+
+	if (_wledBridgeNam == nullptr)
+		_wledBridgeNam = new QNetworkAccessManager(this);
+
+	if (_wledBridgeTimer == nullptr)
+	{
+		_wledBridgeTimer = new QTimer(this);
+		_wledBridgeTimer->setInterval(1000);
+		connect(_wledBridgeTimer, &QTimer::timeout, this, &HyperHdrInstance::pollWledModeBridge);
+	}
+	_wledBridgeTimer->start();
+}
+
+void HyperHdrInstance::pollWledModeBridge()
+{
+	if (_wledBridgeBusy || _wledBridgeHost.isEmpty() || _wledBridgeNam == nullptr)
+		return;
+
+	_wledBridgeBusy = true;
+	QNetworkRequest request(QUrl(QString("http://%1/json/state").arg(_wledBridgeHost)));
+	request.setTransferTimeout(800);
+	QNetworkReply* reply = _wledBridgeNam->get(request);
+
+	connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+		_wledBridgeBusy = false;
+		reply->deleteLater();
+
+		if (reply->error() != QNetworkReply::NoError)
+			return;
+
+		const QJsonObject state = QJsonDocument::fromJson(reply->readAll()).object();
+		const int marker = state["nl"].toObject()["dur"].toInt(-1);
+
+		if (marker == _wledBridgeLastMarker)
+			return;
+		_wledBridgeLastMarker = marker;
+
+		if (marker >= 200 && marker <= 204)
+		{
+			const int mappingType = marker - 200;
+			Info(_log, "WLED remote selected LED mapping mode: {:s}", ImageToLedManager::mappingTypeToStr(mappingType).toStdString());
+			setLedMappingType(mappingType);
+		}
+	});
 }

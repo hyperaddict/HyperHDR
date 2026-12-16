@@ -984,6 +984,10 @@ void HyperHdrInstance::turnGrabbers(bool active, bool includingSystemGrabber, bo
 *      200 = multicolor (advanced)        201 = unicolor mean
 *      202 = unicolor dominant            203 = multicolor dominant
 *      204 = unicolor scene color
+*  Adding 20 also turns black border detection on, adding 30 turns it off:
+*      220-224 = mode as above + black border detection on
+*      230-234 = mode as above + black border detection off
+*  (200-204 leave black border detection as it is.)
 *  The nightlight duration only matters when the nightlight is active, so it is otherwise unused.
 *  The mode is applied only when the marker changes, so changes made in the HyperHDR UI stay.
 */
@@ -1036,11 +1040,15 @@ void HyperHdrInstance::pollWledModeBridge()
 			return;
 		_wledBridgeLastMarker = marker;
 
-		if (marker >= 200 && marker <= 204)
-		{
-			const int mappingType = marker - 200;
-			Info(_log, "WLED remote selected LED mapping mode: {:s}", ImageToLedManager::mappingTypeToStr(mappingType).toStdString());
-			setLedMappingType(mappingType);
-		}
+		const int group = (marker - 200) / 10;	// 0 = mode only, 2 = black border on, 3 = black border off
+		const int mappingType = (marker - 200) % 10;
+		if (marker < 200 || mappingType > 4 || (group != 0 && group != 2 && group != 3))
+			return;
+
+		Info(_log, "WLED remote selected LED mapping mode: {:s}{:s}", ImageToLedManager::mappingTypeToStr(mappingType).toStdString(),
+			(group == 2) ? ", black border detection on" : (group == 3) ? ", black border detection off" : "");
+		setLedMappingType(mappingType);
+		if (group == 2 || group == 3)
+			emit SignalRequestComponent(hyperhdr::COMP_BLACKBORDER, group == 2);
 	});
 }

@@ -138,6 +138,9 @@ private:
 	QTimer* _wledBridgeTimer = nullptr;
 	QString _wledBridgeHost;
 	int _wledBridgeLastMarker = -1;
+	int _wledBridgeLastModeFlag = -1;	// segment 0 "o2": flipped by every mode button press
+	int _wledBridgeLastBorderFlag = -1;	// segment 0 "o3": flipped by the black border toggle button
+	double _wledBridgeLastUptime = -1;
 	bool _wledBridgeBusy = false;
 
 	void updateResult(std::vector<linalg::aliases::float3>&& _ledBuffer);

@@ -45,6 +45,7 @@
 #include <QNetworkRequest>
 #include <QNetworkReply>
 #include <QJsonDocument>
+#include <QJsonArray>
 #include <QTimer>
 #include <QUrl>
 #include <infinite-color-engine/InfiniteSmoothing.h>
@@ -989,13 +990,26 @@ void HyperHdrInstance::turnGrabbers(bool active, bool includingSystemGrabber, bo
 *      230-234 = mode as above + black border detection off
 *  (200-204 leave black border detection as it is.)
 *  The nightlight duration only matters when the nightlight is active, so it is otherwise unused.
-*  The mode is applied only when the marker changes, so changes made in the HyperHDR UI stay.
+*
+*  Repeated presses: a button can also flip segment 0's "o2" option ("seg":[{"id":0,"o2":"t"}]).
+*  The marker is re-applied whenever "o2" flips, so pressing the same button again re-applies
+*  its mode even if the mode was changed in the HyperHDR UI in between.
+*
+*  Black border toggle: a button that flips segment 0's "o3" option ("seg":[{"id":0,"o3":"t"}])
+*  toggles black border detection on/off on each press.
+*
+*  The mode is applied when the marker or "o2" changes, so changes made in the HyperHDR UI stay
+*  until the next button press. Flag changes seen right after (re)connecting or after the WLED
+*  controller rebooted are ignored.
 */
 void HyperHdrInstance::setupWledModeBridge(const QJsonObject& deviceConfig)
 {
 	const bool isWled = deviceConfig["type"].toString() == "wled";
 	_wledBridgeHost = isWled ? deviceConfig["host"].toString().trimmed() : QString();
 	_wledBridgeLastMarker = -1;
+	_wledBridgeLastModeFlag = -1;
+	_wledBridgeLastBorderFlag = -1;
+	_wledBridgeLastUptime = -1;
 
 	if (_wledBridgeHost.isEmpty())
 	{
@@ -1022,7 +1036,7 @@ void HyperHdrInstance::pollWledModeBridge()
 		return;
 
 	_wledBridgeBusy = true;
-	QNetworkRequest request(QUrl(QString("http://%1/json/state").arg(_wledBridgeHost)));
+	QNetworkRequest request(QUrl(QString("http://%1/json/si").arg(_wledBridgeHost)));
 	request.setTransferTimeout(800);
 	QNetworkReply* reply = _wledBridgeNam->get(request);
 
@@ -1031,24 +1045,67 @@ void HyperHdrInstance::pollWledModeBridge()
 		reply->deleteLater();
 
 		if (reply->error() != QNetworkReply::NoError)
+		{
+			// lost the controller: start again from its state when it is back
+			_wledBridgeLastModeFlag = -1;
+			_wledBridgeLastBorderFlag = -1;
+			_wledBridgeLastUptime = -1;
+			return;
+		}
+
+		const QJsonObject root = QJsonDocument::fromJson(reply->readAll()).object();
+		const QJsonObject state = root["state"].toObject();
+		if (state.isEmpty())
 			return;
 
-		const QJsonObject state = QJsonDocument::fromJson(reply->readAll()).object();
+		// the controller rebooted: its segment options were reset, that is not a button press
+		const double uptime = root["info"].toObject()["uptime"].toDouble(-1);
+		if (uptime >= 0 && _wledBridgeLastUptime >= 0 && uptime < _wledBridgeLastUptime)
+		{
+			_wledBridgeLastModeFlag = -1;
+			_wledBridgeLastBorderFlag = -1;
+		}
+		_wledBridgeLastUptime = uptime;
+
+		QJsonObject seg0;
+		const QJsonArray segs = state["seg"].toArray();
+		for (const auto& s : segs)
+			if (s.toObject()["id"].toInt(-1) == 0)
+			{
+				seg0 = s.toObject();
+				break;
+			}
+		const int modeFlag = seg0.contains("o2") ? (seg0["o2"].toBool() ? 1 : 0) : -1;
+		const int borderFlag = seg0.contains("o3") ? (seg0["o3"].toBool() ? 1 : 0) : -1;
+
 		const int marker = state["nl"].toObject()["dur"].toInt(-1);
+		const bool modePressed = (marker != _wledBridgeLastMarker) ||
+			(modeFlag >= 0 && _wledBridgeLastModeFlag >= 0 && modeFlag != _wledBridgeLastModeFlag);
+		const bool borderPressed = (borderFlag >= 0 && _wledBridgeLastBorderFlag >= 0 && borderFlag != _wledBridgeLastBorderFlag);
 
-		if (marker == _wledBridgeLastMarker)
-			return;
 		_wledBridgeLastMarker = marker;
+		_wledBridgeLastModeFlag = modeFlag;
+		_wledBridgeLastBorderFlag = borderFlag;
 
-		const int group = (marker - 200) / 10;	// 0 = mode only, 2 = black border on, 3 = black border off
-		const int mappingType = (marker - 200) % 10;
-		if (marker < 200 || mappingType > 4 || (group != 0 && group != 2 && group != 3))
-			return;
+		if (modePressed)
+		{
+			const int group = (marker - 200) / 10;	// 0 = mode only, 2 = black border on, 3 = black border off
+			const int mappingType = (marker - 200) % 10;
+			if (marker >= 200 && mappingType <= 4 && (group == 0 || group == 2 || group == 3))
+			{
+				Info(_log, "WLED remote selected LED mapping mode: {:s}{:s}", ImageToLedManager::mappingTypeToStr(mappingType).toStdString(),
+					(group == 2) ? ", black border detection on" : (group == 3) ? ", black border detection off" : "");
+				setLedMappingType(mappingType);
+				if (group == 2 || group == 3)
+					emit SignalRequestComponent(hyperhdr::COMP_BLACKBORDER, group == 2);
+			}
+		}
 
-		Info(_log, "WLED remote selected LED mapping mode: {:s}{:s}", ImageToLedManager::mappingTypeToStr(mappingType).toStdString(),
-			(group == 2) ? ", black border detection on" : (group == 3) ? ", black border detection off" : "");
-		setLedMappingType(mappingType);
-		if (group == 2 || group == 3)
-			emit SignalRequestComponent(hyperhdr::COMP_BLACKBORDER, group == 2);
+		if (borderPressed)
+		{
+			const bool enable = !isComponentEnabled(hyperhdr::COMP_BLACKBORDER);
+			Info(_log, "WLED remote toggled black border detection: {:s}", enable ? "on" : "off");
+			emit SignalRequestComponent(hyperhdr::COMP_BLACKBORDER, enable);
+		}
 	});
 }

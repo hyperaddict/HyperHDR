@@ -84,7 +84,7 @@ void InfiniteExponentialInterpolator::setTargetColors(std::vector<float3>&& new_
 	}
 
 	_startAnimationTimeMs = startTimeMs;
-	_targetTime = startTimeMs + _initialDuration;
+	_targetTime = startTimeMs + static_cast<long long>(std::lround(_initialDuration));	// integer math: a float sum loses whole milliseconds after ~6 days of uptime
 }
 
 void InfiniteExponentialInterpolator::resetState() {

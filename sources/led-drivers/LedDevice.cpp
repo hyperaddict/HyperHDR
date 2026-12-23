@@ -35,6 +35,7 @@
 	#include <iomanip>
 #endif
 
+#include <cmath>
 #include <led-drivers/LedDevice.h>
 #include <base/HyperHdrInstance.h>
 #include <utils/GlobalSignals.h>
@@ -639,9 +640,14 @@ int LedDevice::write(SharedOutputColors nonlinearRgbColors)
 
 				for (size_t i = 0; i < nonlinearRgbColors->size(); ++i) {
 					auto& oldV = (*_lastFinityLedValues)[i];
-					const auto& newV = (*nonlinearRgbColors)[i];
+					auto newV = (*nonlinearRgbColors)[i];
 
-					if (linalg::maxelem(linalg::abs(newV - oldV) * 255.0f) > 0.49f)
+					// a NaN would make the comparison below always false and freeze this LED for good
+					auto isValid = [](const linalg::aliases::float3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); };
+					if (!isValid(newV))
+						newV = linalg::aliases::float3{ 0.0f, 0.0f, 0.0f };
+
+					if (!isValid(oldV) || linalg::maxelem(linalg::abs(newV - oldV) * 255.0f) > 0.49f)
 					{
 						oldV = newV;
 					}

@@ -72,7 +72,7 @@ void InfiniteRgbInterpolator::setTargetColors(std::vector<float3>&& new_rgb_targ
 		printf(" | Δ%.0f | time: %.0f | factor: %.3f\n", delta, _initialDuration, _smoothingFactor);
 	}
 
-	startTimeMs -= delta;
+	startTimeMs -= static_cast<long long>(std::lround(delta));
 
 	if (_currentColorsRGB.size() != new_rgb_targets.size() || _targetColorsRGB.size() != new_rgb_targets.size())
 	{
@@ -103,7 +103,7 @@ void InfiniteRgbInterpolator::setTargetColors(std::vector<float3>&& new_rgb_targ
 	}
 
 	_startAnimationTimeMs = startTimeMs;
-	_targetTime = startTimeMs + _initialDuration;
+	_targetTime = startTimeMs + static_cast<long long>(std::lround(_initialDuration));	// integer math: a float sum loses whole milliseconds after ~6 days of uptime
 }
 
 void InfiniteRgbInterpolator::resetState() {

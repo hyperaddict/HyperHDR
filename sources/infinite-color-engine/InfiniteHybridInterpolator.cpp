@@ -81,7 +81,7 @@ void InfiniteHybridInterpolator::setTargetColors(std::vector<float3>&& new_rgb_t
 		printf(" | Δ%.0f | time: %.0f | Y-limit: %.3f| stiffness: %.3f| damping: %.3f\n", delta, _initialDuration, _maxLuminanceChangePerStep, _stiffness, _damping);
 	}
 
-	startTimeMs -= delta;
+	startTimeMs -= static_cast<long long>(std::lround(delta));
 
 	// convert incoming RGB to YUV
 	_targetColorsRGB = new_rgb_to_yuv_targets;
@@ -105,7 +105,7 @@ void InfiniteHybridInterpolator::setTargetColors(std::vector<float3>&& new_rgb_t
 	}
 
 	_startAnimationTimeMs = startTimeMs;
-	_targetTime = startTimeMs + _initialDuration;
+	_targetTime = startTimeMs + static_cast<long long>(std::lround(_initialDuration));	// integer math: a float sum loses whole milliseconds after ~6 days of uptime
 	_currentColorsRGB.reset();
 }
 

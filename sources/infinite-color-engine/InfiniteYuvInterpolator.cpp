@@ -85,7 +85,7 @@ void InfiniteYuvInterpolator::setTargetColors(std::vector<float3>&& new_rgb_to_y
 		printf(" | Δ%.0f | time: %.0f | Y-limit: %.3f| factor: %.3f\n", delta, _initialDuration, _maxLuminanceChangePerStep, _smoothingFactor);
 	}
 
-	startTimeMs -= delta;
+	startTimeMs -= static_cast<long long>(std::lround(delta));
 
 	// apply target smoothing && convert incoming RGB to YUV
 	if (_smoothingFactor > 0.f && _targetColorsRGB.size() == new_rgb_to_yuv_targets.size())
@@ -121,7 +121,7 @@ void InfiniteYuvInterpolator::setTargetColors(std::vector<float3>&& new_rgb_to_y
 	}
 
 	_startAnimationTimeMs = startTimeMs;
-	_targetTime = startTimeMs + _initialDuration;
+	_targetTime = startTimeMs + static_cast<long long>(std::lround(_initialDuration));	// integer math: a float sum loses whole milliseconds after ~6 days of uptime
 	_currentColorsRGB.reset();
 }
 
